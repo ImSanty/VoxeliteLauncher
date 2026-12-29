@@ -49,20 +49,20 @@ ipcMain.on('update-window-progress', (event, arg) => {
 //    su exe (reemplaza al viejo electron-updater, que exigía latest.yml en
 //    `releases/latest` y moría en el splash si la release más nueva no lo
 //    tenía).
-// 2) MIGRACIÓN a Java: última release de ImSanty/VoxeliteLauncher que
+// 2) MIGRACIÓN a Java: última release de ImSanty/VoxeliteClient que
 //    contenga `*win*.msi` (convención X4 del port Java) → se instala
 //    DESACOPLENDO este proceso, se desinstala a sí mismo y relanza el Java.
 // No-fatal en ambos: sin releases, 404, red caída o parse roto →
 // `update-not-available` y el launcher abre igual (nunca cierra el app).
 // ---------------------------------------------------------------------------
-const JAVA_REPO = 'ImSanty/VoxeliteLauncher';
+const JAVA_REPO = 'ImSanty/VoxeliteClient';
 const SELF_REPO = pkg.repository.url
   .replace('git+', '')
   .replace('.git', '')
   .replace('https://github.com/', '');
 const TEMP_DIR = process.env.TEMP || process.env.USERPROFILE || '.';
 const MIGRATION_LOG = path.join(TEMP_DIR, 'voxelite-migration.log');
-const JAVA_EXE = path.join(process.env.LOCALAPPDATA || '.', 'VoxeliteLauncher', 'VoxeliteLauncher.exe');
+const JAVA_EXE = path.join(process.env.LOCALAPPDATA || '.', 'VoxeliteClient', 'VoxeliteClient.exe');
 
 function sendToSplash(channel, ...args) {
   const win = UpdateWindow.getWindow();
