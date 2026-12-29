@@ -41,17 +41,25 @@ ipcMain.on('update-window-progress', (event, arg) => {
 });
 
 // ---------------------------------------------------------------------------
-// Migración al launcher Java (2026-12-29): este launcher Electron ya NO se
-// auto-actualiza (fuera electron-updater/quitAndInstall). El chequeo busca la
-// última release del launcher Java (ImSanty/VoxeliteLauncher — el repo de
-// GitHub ahora es el proyecto Java; asset `*win*.msi`, misma convención X4 que
-// el UpdateChecker del port Java), lo descarga, instala DESACOPLENDO este
-// proceso y se desinstala a sí mismo; al terminar relanza el Java instalado
-// (paridad runAfterFinish). El chequeo es no-fatal: sin release, 404, red
-// caída o parse roto → `update-not-available` y el launcher abre igual
-// (nunca cierra el app, misma filosofía del port Java).
+// Chequeos de update (2026-12-29, dos canales NO fatales; ninguno usa
+// `releases/latest` — se ENUMERAN releases y se busca la más nueva que
+// CONTENGA el asset, para que releases nuevas sin ese asset no rompan nada):
+// 1) SELF-UPDATE de Electron vía `latest.yml`: última release de este repo
+//    (package.json → VoxeliteLauncher-Deprecated) que contenga latest.yml →
+//    su exe (reemplaza al viejo electron-updater, que exigía latest.yml en
+//    `releases/latest` y moría en el splash si la release más nueva no lo
+//    tenía).
+// 2) MIGRACIÓN a Java: última release de ImSanty/VoxeliteLauncher que
+//    contenga `*win*.msi` (convención X4 del port Java) → se instala
+//    DESACOPLENDO este proceso, se desinstala a sí mismo y relanza el Java.
+// No-fatal en ambos: sin releases, 404, red caída o parse roto →
+// `update-not-available` y el launcher abre igual (nunca cierra el app).
 // ---------------------------------------------------------------------------
 const JAVA_REPO = 'ImSanty/VoxeliteLauncher';
+const SELF_REPO = pkg.repository.url
+  .replace('git+', '')
+  .replace('.git', '')
+  .replace('https://github.com/', '');
 const TEMP_DIR = process.env.TEMP || process.env.USERPROFILE || '.';
 const MIGRATION_LOG = path.join(TEMP_DIR, 'voxelite-migration.log');
 const JAVA_EXE = path.join(process.env.LOCALAPPDATA || '.', 'VoxeliteLauncher', 'VoxeliteLauncher.exe');
@@ -61,31 +69,80 @@ function sendToSplash(channel, ...args) {
   if (win) win.webContents.send(channel, ...args);
 }
 
-/** Última release del launcher Java con asset MSI win (null si no hay). */
-async function latestJavaInstaller() {
+/** Releases estables del repo (más nuevas primero; fuera draft/prerelease). */
+async function ghReleases(repo) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
-    const res = await nodeFetch(`https://api.github.com/repos/${JAVA_REPO}/releases/latest`, {
+    const res = await nodeFetch(`https://api.github.com/repos/${repo}/releases?per_page=30`, {
       headers: { 'User-Agent': 'voxelite-launcher', Accept: 'application/vnd.github+json' },
       signal: controller.signal
     });
-    if (!res.ok) return null; // 404: repo sin releases → sin actualización
-    const release = await res.json();
-    const assets = Array.isArray(release.assets) ? release.assets : [];
-    const asset = assets.find((a) => {
-      const name = (a.name || '').toLowerCase();
-      return name.endsWith('.msi') && name.includes('win');
-    });
-    return asset ? { tag: release.tag_name || '', url: asset.browser_download_url } : null;
+    if (!res.ok) return []; // 404: repo sin releases → sin actualización
+    const list = await res.json();
+    return Array.isArray(list) ? list.filter((r) => !r.draft && !r.prerelease) : [];
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** Descarga el MSI a %TEMP% con progreso real (bytes leídos vs content-length). */
-async function downloadInstaller(url, onProgress) {
-  const dest = path.join(TEMP_DIR, 'voxelite-migration.msi');
+/** Última release (más nueva primero) que contenga un asset que matchee el predicado. */
+async function latestReleaseWithAsset(repo, predicate) {
+  for (const release of await ghReleases(repo)) {
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const asset = assets.find(predicate);
+    if (asset) return { release, asset };
+  }
+  return null;
+}
+
+/** Comparación de versiones numéricas (major.minor.patch…). */
+function isNewer(latest, current) {
+  const a = String(latest).split('.').map((n) => parseInt(n, 10) || 0);
+  const b = String(current).split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  }
+  return false;
+}
+
+/**
+ * Self-update de Electron vía `latest.yml` (reemplaza al viejo
+ * electron-updater): última release de SELF_REPO que contenga latest.yml →
+ * parse de version/path → si es más nueva que la actual, el exe de ahí.
+ */
+async function checkSelfUpdate() {
+  const found = await latestReleaseWithAsset(SELF_REPO, (a) => (a.name || '').toLowerCase() === 'latest.yml');
+  if (!found) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let yml;
+  try {
+    const res = await nodeFetch(found.asset.browser_download_url, { signal: controller.signal });
+    if (!res.ok) return null;
+    yml = await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+  const version = ((yml.match(/^version:\s*(.+)$/m) || [])[1] || '').trim();
+  const pathName = ((yml.match(/^\s*path:\s*(.+)$/m) || [])[1] || '').trim();
+  if (!version || !pathName || !isNewer(version, pkg.version)) return null;
+  const exe = (found.release.assets || []).find((a) => a.name === pathName);
+  return exe ? { version, url: exe.browser_download_url } : null;
+}
+
+/** Última release del launcher Java con asset MSI win (null si no hay). */
+async function latestJavaInstaller() {
+  const found = await latestReleaseWithAsset(JAVA_REPO, (a) => {
+    const name = (a.name || '').toLowerCase();
+    return name.endsWith('.msi') && name.includes('win');
+  });
+  return found ? { tag: found.release.tag_name || '', url: found.asset.browser_download_url } : null;
+}
+
+/** Descarga a %TEMP%/<fileName> con progreso real (bytes leídos vs content-length). */
+async function downloadInstaller(url, onProgress, fileName) {
+  const dest = path.join(TEMP_DIR, fileName);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 600000);
   try {
@@ -111,22 +168,53 @@ async function downloadInstaller(url, onProgress) {
 }
 
 /**
+ * Corre powershell FUERA del árbol del app: `cmd /c start` (huérfano,
+ * sobrevive al quit) + `-EncodedCommand` base64 UTF-16 (sin quoting fragile
+ * ni codepage — el `ü` del path viaja intacto).
+ * BUG fix 2026-12-29 (prueba del usuario con 1.2.1: detecta, descarga y se
+ * cierra sin instalar): `detached:true` ROMPE la entrega del -Command (el
+ * child salía exit 0 sin ejecutar nada — reproducible in/out of sandbox) y
+ * sin detached el child moría al exit del padre.
+ */
+function runDetached(lines) {
+  const b64 = Buffer.from(lines.join(';'), 'utf16le').toString('base64');
+  spawn('cmd.exe', ['/c', 'start', '', 'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', b64], {
+    stdio: 'ignore'
+  }).unref();
+}
+
+/** Espera a que nuestro PID termine (60s máx): instaladores/uninstaller NSIS no pueden tocar archivos con el app vivo. */
+function waitPidExit() {
+  const pid = process.pid;
+  return [
+    `$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
+    `$w=0;while($p -and $w -lt 120){Start-Sleep -Milliseconds 500;$w++;$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue}`,
+    'Start-Sleep -Seconds 2'
+  ];
+}
+
+/** Self-update de Electron: NSIS oneClick /S (runAfterFinish relanza la versión nueva). */
+function startSelfUpdate(exePath) {
+  const q = (p) => p.replace(/'/g, '');
+  runDetached([
+    ...waitPidExit(),
+    `Start-Process '${q(exePath)}' -ArgumentList '/S' -Wait`,
+    `Remove-Item -Force '${q(exePath)}' -ErrorAction SilentlyContinue`
+  ]);
+}
+
+/**
  * Instala + desinstala desacoplado (mismo patrón probado del UpdateChecker
- * Java 2026-12-19): powershell espera a que este PID termine (el uninstaller
- * NSIS no puede borrar archivos con el app vivo), corre msiexec /passive,
+ * Java 2026-12-19): espera a que este PID termine, corre msiexec /passive,
  * si instala OK desinstala este launcher (uninstaller del directorio de
  * instalación, fallback cualquier Uninstall*.exe) y relanza el Java; si la
  * instalación FALLA relanza este mismo launcher (nada queda a medias).
- * Lanzamiento: `cmd /c start` + `-EncodedCommand` base64 UTF-16.
  */
 function startMigration(msiPath) {
-  const pid = process.pid;
   const q = (p) => p.replace(/'/g, '');
   const installDir = path.dirname(process.execPath);
-  const cmd = [
-    `$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
-    `$w=0;while($p -and $w -lt 120){Start-Sleep -Milliseconds 500;$w++;$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue}`,
-    'Start-Sleep -Seconds 2',
+  runDetached([
+    ...waitPidExit(),
     `$r=Start-Process msiexec.exe -ArgumentList '/i','${q(msiPath)}','/passive','/norestart','/L*v','${q(MIGRATION_LOG)}' -PassThru -Wait`,
     'if($r.ExitCode -eq 0){',
     `$dir='${q(installDir)}'`,
@@ -136,18 +224,7 @@ function startMigration(msiPath) {
     `if(Test-Path '${q(JAVA_EXE)}'){Start-Process '${q(JAVA_EXE)}'}`,
     `}else{Start-Process '${q(process.execPath)}'}`,
     `Remove-Item -Force '${q(msiPath)}' -ErrorAction SilentlyContinue`
-  ].join(';');
-  // BUG fix 2026-12-29 (prueba del usuario con 1.2.1: detecta, descarga y se
-  // cierra sin instalar): `detached:true` ROMPE la entrega del -Command (el
-  // child salía exit 0 sin ejecutar nada — reproducible in/out of sandbox) y
-  // sin detached el child moría al exit del padre. Fix verificado: `cmd /c
-  // start` deja el powershell huérfano (fuera del árbol, sobrevive al quit) y
-  // `-EncodedCommand` base64 UTF-16 evita el quoting fragile y el codepage
-  // (el `ü` del path viaja intacto; mejor que los wide strings de -Command).
-  const b64 = Buffer.from(cmd, 'utf16le').toString('base64');
-  spawn('cmd.exe', ['/c', 'start', '', 'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', b64], {
-    stdio: 'ignore'
-  }).unref();
+  ]);
 }
 
 ipcMain.handle('update-app', async () => {
@@ -156,6 +233,22 @@ ipcMain.handle('update-app', async () => {
     sendToSplash('update-not-available');
     return;
   }
+  const progress = (transferred, total) =>
+    sendToSplash('download-progress', { transferred, total });
+  // 1) Self-update de Electron (canal latest.yml en el repo propio)
+  try {
+    const selfUpdate = await checkSelfUpdate();
+    if (selfUpdate) {
+      sendToSplash('updateAvailable');
+      const exe = await downloadInstaller(selfUpdate.url, progress, 'voxelite-selfupdate.exe');
+      startSelfUpdate(exe);
+      app.quit();
+      return;
+    }
+  } catch (err) {
+    console.error('[Update] self-check falló (no-fatal):', err && err.message);
+  }
+  // 2) Migración a Java (canal MSI win en el repo del launcher actual)
   let release = null;
   try {
     release = await latestJavaInstaller();
@@ -167,17 +260,13 @@ ipcMain.handle('update-app', async () => {
     return;
   }
   sendToSplash('updateAvailable');
-  let msi;
   try {
-    msi = await downloadInstaller(release.url, (transferred, total) => {
-      sendToSplash('download-progress', { transferred, total });
-    });
+    const msi = await downloadInstaller(release.url, progress, 'voxelite-migration.msi');
+    startMigration(msi);
+    app.quit();
   } catch (err) {
     sendToSplash('error', { message: (err && err.message) || String(err) });
-    return;
   }
-  startMigration(msi);
-  app.quit();
 });
 
 ipcMain.on('main-window-open', () => {
