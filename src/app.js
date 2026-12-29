@@ -115,9 +115,9 @@ async function downloadInstaller(url, onProgress) {
  * Java 2026-12-19): powershell espera a que este PID termine (el uninstaller
  * NSIS no puede borrar archivos con el app vivo), corre msiexec /passive,
  * si instala OK desinstala este launcher (uninstaller del directorio de
- * instalación, fallback cualquier Uninstall*.exe) y relanza el Java.
- * `-Command` (no un .ps1): los args viajan como wide strings → el `ü` del
- * path de %TEMP% (SantiAgüero) no se re-parsea en codepage OEM.
+ * instalación, fallback cualquier Uninstall*.exe) y relanza el Java; si la
+ * instalación FALLA relanza este mismo launcher (nada queda a medias).
+ * Lanzamiento: `cmd /c start` + `-EncodedCommand` base64 UTF-16.
  */
 function startMigration(msiPath) {
   const pid = process.pid;
@@ -134,11 +134,18 @@ function startMigration(msiPath) {
     `if(-not (Test-Path $u)){$f=Get-ChildItem -Path $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; if($f){$u=$f.FullName}}`,
     `if($u -and (Test-Path $u)){Start-Process -FilePath $u -ArgumentList '/S','/currentuser' -Wait}`,
     `if(Test-Path '${q(JAVA_EXE)}'){Start-Process '${q(JAVA_EXE)}'}`,
-    '}',
+    `}else{Start-Process '${q(process.execPath)}'}`,
     `Remove-Item -Force '${q(msiPath)}' -ErrorAction SilentlyContinue`
   ].join(';');
-  spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', cmd], {
-    detached: true,
+  // BUG fix 2026-12-29 (prueba del usuario con 1.2.1: detecta, descarga y se
+  // cierra sin instalar): `detached:true` ROMPE la entrega del -Command (el
+  // child salía exit 0 sin ejecutar nada — reproducible in/out of sandbox) y
+  // sin detached el child moría al exit del padre. Fix verificado: `cmd /c
+  // start` deja el powershell huérfano (fuera del árbol, sobrevive al quit) y
+  // `-EncodedCommand` base64 UTF-16 evita el quoting fragile y el codepage
+  // (el `ü` del path viaja intacto; mejor que los wide strings de -Command).
+  const b64 = Buffer.from(cmd, 'utf16le').toString('base64');
+  spawn('cmd.exe', ['/c', 'start', '', 'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', b64], {
     stdio: 'ignore'
   }).unref();
 }
