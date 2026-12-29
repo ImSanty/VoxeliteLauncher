@@ -15,7 +15,7 @@
     "dev": "cross-env-shell DEV_TOOL=open nodemon --exec npm start",
     "splash": "cross-env-shell NODE_ENV=production DEV_TOOL=open electron . --no-deprecation",
     "build": "node build.js --obf=true --build=platform",
-    "icon": "node build.js --icon=https://raw.githubusercontent.com/ImSanty/VoxeliteLauncher-Deprecated/dev/src/assets/images/icon.png"
+    "icon": "node build.js --icon=https://raw.githubusercontent.com/ImSanty/VoxeliteLauncher/dev/src/assets/images/icon.png"
   },
   "license": "CCANC",
   "nodemonConfig": {
@@ -41,6 +41,6 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ImSanty/VoxeliteLauncher-Deprecated.git"
+    "url": "git+https://github.com/ImSanty/VoxeliteLauncher.git"
   }
 }

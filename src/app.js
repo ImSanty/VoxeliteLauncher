@@ -45,7 +45,7 @@ ipcMain.on('update-window-progress', (event, arg) => {
 // `releases/latest` — se ENUMERAN releases y se busca la más nueva que
 // CONTENGA el asset, para que releases nuevas sin ese asset no rompan nada):
 // 1) SELF-UPDATE de Electron vía `latest.yml`: última release de este repo
-//    (package.json → VoxeliteLauncher-Deprecated) que contenga latest.yml →
+//    (package.json → VoxeliteLauncher) que contenga latest.yml →
 //    su exe (reemplaza al viejo electron-updater, que exigía latest.yml en
 //    `releases/latest` y moría en el splash si la release más nueva no lo
 //    tenía).

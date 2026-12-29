@@ -3,11 +3,11 @@
 <h1 align="center">VoxeliteLauncher</h1>
 
 [<p align="center">]()
-![GitHub all releases](https://img.shields.io/github/downloads/ImSanty/VoxeliteLauncher-Deprecated/total?style=for-the-badge)
-![GitHub package.json version](https://img.shields.io/github/package-json/v/ImSanty/VoxeliteLauncher-Deprecated?style=for-the-badge)
+![GitHub all releases](https://img.shields.io/github/downloads/ImSanty/VoxeliteLauncher/total?style=for-the-badge)
+![GitHub package.json version](https://img.shields.io/github/package-json/v/ImSanty/VoxeliteLauncher?style=for-the-badge)
 [<p align="center">]()
-![GitHub forks](https://img.shields.io/github/forks/ImSanty/VoxeliteLauncher-Deprecated?style=for-the-badge)
-![GitHub Repo stars](https://img.shields.io/github/stars/ImSanty/VoxeliteLauncher-Deprecated?style=for-the-badge)
+![GitHub forks](https://img.shields.io/github/forks/ImSanty/VoxeliteLauncher?style=for-the-badge)
+![GitHub Repo stars](https://img.shields.io/github/stars/ImSanty/VoxeliteLauncher?style=for-the-badge)
 
 
 ### **<ins><p align="center">Launcher features:</p>**
