@@ -5,7 +5,8 @@
 
 const { app, ipcMain } = require('electron');
 const { Microsoft } = require('./assets/js/minecraft-core/Index.js');
-const { autoUpdater } = require('electron-updater');
+const nodeFetch = require('node-fetch');
+const { spawn } = require('child_process');
 
 const path = require('path');
 const fs = require('fs');
@@ -39,40 +40,137 @@ ipcMain.on('update-window-progress', (event, arg) => {
   if (win) win.setProgressBar(arg.progress / arg.size);
 });
 
+// ---------------------------------------------------------------------------
+// Migración al launcher Java (2026-12-29): este launcher Electron ya NO se
+// auto-actualiza (fuera electron-updater/quitAndInstall). El chequeo busca la
+// última release del launcher Java (ImSanty/VoxeliteLauncher — el repo de
+// GitHub ahora es el proyecto Java; asset `*win*.msi`, misma convención X4 que
+// el UpdateChecker del port Java), lo descarga, instala DESACOPLENDO este
+// proceso y se desinstala a sí mismo; al terminar relanza el Java instalado
+// (paridad runAfterFinish). El chequeo es no-fatal: sin release, 404, red
+// caída o parse roto → `update-not-available` y el launcher abre igual
+// (nunca cierra el app, misma filosofía del port Java).
+// ---------------------------------------------------------------------------
+const JAVA_REPO = 'ImSanty/VoxeliteLauncher';
+const TEMP_DIR = process.env.TEMP || process.env.USERPROFILE || '.';
+const MIGRATION_LOG = path.join(TEMP_DIR, 'voxelite-migration.log');
+const JAVA_EXE = path.join(process.env.LOCALAPPDATA || '.', 'VoxeliteLauncher', 'VoxeliteLauncher.exe');
+
+function sendToSplash(channel, ...args) {
+  const win = UpdateWindow.getWindow();
+  if (win) win.webContents.send(channel, ...args);
+}
+
+/** Última release del launcher Java con asset MSI win (null si no hay). */
+async function latestJavaInstaller() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await nodeFetch(`https://api.github.com/repos/${JAVA_REPO}/releases/latest`, {
+      headers: { 'User-Agent': 'voxelite-launcher', Accept: 'application/vnd.github+json' },
+      signal: controller.signal
+    });
+    if (!res.ok) return null; // 404: repo sin releases → sin actualización
+    const release = await res.json();
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const asset = assets.find((a) => {
+      const name = (a.name || '').toLowerCase();
+      return name.endsWith('.msi') && name.includes('win');
+    });
+    return asset ? { tag: release.tag_name || '', url: asset.browser_download_url } : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Descarga el MSI a %TEMP% con progreso real (bytes leídos vs content-length). */
+async function downloadInstaller(url, onProgress) {
+  const dest = path.join(TEMP_DIR, 'voxelite-migration.msi');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 600000);
+  try {
+    const res = await nodeFetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const total = parseInt(res.headers.get('content-length') || '0', 10);
+    let transferred = 0;
+    await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(dest);
+      out.on('error', reject);
+      out.on('finish', resolve);
+      res.body.on('data', (chunk) => {
+        transferred += chunk.length;
+        onProgress(transferred, total);
+      });
+      res.body.on('error', reject);
+      res.body.pipe(out);
+    });
+    return dest;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Instala + desinstala desacoplado (mismo patrón probado del UpdateChecker
+ * Java 2026-12-19): powershell espera a que este PID termine (el uninstaller
+ * NSIS no puede borrar archivos con el app vivo), corre msiexec /passive,
+ * si instala OK desinstala este launcher (uninstaller del directorio de
+ * instalación, fallback cualquier Uninstall*.exe) y relanza el Java.
+ * `-Command` (no un .ps1): los args viajan como wide strings → el `ü` del
+ * path de %TEMP% (SantiAgüero) no se re-parsea en codepage OEM.
+ */
+function startMigration(msiPath) {
+  const pid = process.pid;
+  const q = (p) => p.replace(/'/g, '');
+  const installDir = path.dirname(process.execPath);
+  const cmd = [
+    `$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
+    `$w=0;while($p -and $w -lt 120){Start-Sleep -Milliseconds 500;$w++;$p=Get-Process -Id ${pid} -ErrorAction SilentlyContinue}`,
+    'Start-Sleep -Seconds 2',
+    `$r=Start-Process msiexec.exe -ArgumentList '/i','${q(msiPath)}','/passive','/norestart','/L*v','${q(MIGRATION_LOG)}' -PassThru -Wait`,
+    'if($r.ExitCode -eq 0){',
+    `$dir='${q(installDir)}'`,
+    `$u=Join-Path $dir 'Uninstall VoxeliteLauncher.exe'`,
+    `if(-not (Test-Path $u)){$f=Get-ChildItem -Path $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; if($f){$u=$f.FullName}}`,
+    `if($u -and (Test-Path $u)){Start-Process -FilePath $u -ArgumentList '/S' -Wait}`,
+    `if(Test-Path '${q(JAVA_EXE)}'){Start-Process '${q(JAVA_EXE)}'}`,
+    '}',
+    `Remove-Item -Force '${q(msiPath)}' -ErrorAction SilentlyContinue`
+  ].join(';');
+  spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', cmd], {
+    detached: true,
+    stdio: 'ignore'
+  }).unref();
+}
+
 ipcMain.handle('update-app', async () => {
-  return new Promise((resolve, reject) => {
-    if (app.isPackaged) {
-      autoUpdater.checkForUpdates();
-
-      autoUpdater.on('update-available', () => {
-        const win = UpdateWindow.getWindow();
-        if (win) win.webContents.send('updateAvailable');
-      });
-
-      autoUpdater.on('update-not-available', () => {
-        const win = UpdateWindow.getWindow();
-        if (win) win.webContents.send('update-not-available');
-      });
-
-      autoUpdater.on('error', (err) => {
-        const win = UpdateWindow.getWindow();
-        if (win) win.webContents.send('error', err);
-      });
-
-      autoUpdater.on('download-progress', (progressObj) => {
-        const win = UpdateWindow.getWindow();
-        if (win) win.webContents.send('download-progress', progressObj);
-      });
-
-      autoUpdater.on('update-downloaded', () => {
-        autoUpdater.quitAndInstall();
-      });
-    } else {
-      const win = UpdateWindow.getWindow();
-      if (win) resolve(win.webContents.send('update-not-available'));
-      else resolve();
-    }
-  });
+  if (!app.isPackaged) {
+    // Equivalente al guard `!app.isPackaged` del original: en dev no se chequea.
+    sendToSplash('update-not-available');
+    return;
+  }
+  let release = null;
+  try {
+    release = await latestJavaInstaller();
+  } catch (err) {
+    console.error('[Migration] check falló (no-fatal):', err && err.message);
+  }
+  if (!release || !release.url) {
+    sendToSplash('update-not-available');
+    return;
+  }
+  sendToSplash('updateAvailable');
+  let msi;
+  try {
+    msi = await downloadInstaller(release.url, (transferred, total) => {
+      sendToSplash('download-progress', { transferred, total });
+    });
+  } catch (err) {
+    sendToSplash('error', { message: (err && err.message) || String(err) });
+    return;
+  }
+  startMigration(msi);
+  app.quit();
 });
 
 ipcMain.on('main-window-open', () => {
