@@ -132,7 +132,7 @@ function startMigration(msiPath) {
     `$dir='${q(installDir)}'`,
     `$u=Join-Path $dir 'Uninstall VoxeliteLauncher.exe'`,
     `if(-not (Test-Path $u)){$f=Get-ChildItem -Path $dir -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1; if($f){$u=$f.FullName}}`,
-    `if($u -and (Test-Path $u)){Start-Process -FilePath $u -ArgumentList '/S' -Wait}`,
+    `if($u -and (Test-Path $u)){Start-Process -FilePath $u -ArgumentList '/S','/currentuser' -Wait}`,
     `if(Test-Path '${q(JAVA_EXE)}'){Start-Process '${q(JAVA_EXE)}'}`,
     '}',
     `Remove-Item -Force '${q(msiPath)}' -ErrorAction SilentlyContinue`
